@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Stands in for Claude Code: logs its arguments and writes what the phase would write.
+#   QUIT_AT=n   the n-th session ends before it has written anything
+#   WAIT=n      a planning session then waits up to n half-seconds for /exit
+#   STATUS      the completeness status of the requirements
+echo "$*" >> "$CASE/claude.log"
+id=""; prev=""
+for a in "$@"; do [ "$prev" = --session-id ] && id="$a"; prev="$a"; done
+if [ -n "$id" ]; then
+  mkdir -p "$CLAUDE_CONFIG_DIR/projects/x"
+  touch "$CLAUDE_CONFIG_DIR/projects/x/$id.jsonl"
+fi
+phase="$(sed -n 's/^phase=//p' "$(git rev-parse --absolute-git-dir)/hone-flow")"
+[ "${QUIT_AT:-0}" != "$(grep -c . "$CASE/claude.log")" ] || exit 0
+mkdir -p plans
+case "$phase" in
+  requirements)
+    echo "- **Completeness:** ${STATUS:-IMPLEMENTATION_READY}" > plans/requirements.md
+    echo requirements > plans/flow-phase-done ;;
+  architect)
+    echo plan > plans/implementation-plan.md
+    echo architect > plans/flow-phase-done ;;
+  development) echo progress > plans/progress.md; exit 0 ;;
+esac
+i=0
+while [ "$i" -lt "${WAIT:-0}" ]; do
+  [ ! -f "$CASE/exit-typed" ] || { rm "$CASE/exit-typed"; exit 0; }
+  sleep 0.5
+  i=$((i + 1))
+done
+[ -z "${WAIT:-}" ] || echo "nobody typed /exit" >> "$CASE/claude.log"

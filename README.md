@@ -1,0 +1,113 @@
+# hone-flow
+
+Runs the phases of [hone](https://github.com/scream4ik/claude-hone) one after another in one terminal, each in a fresh
+Claude Code session. You describe the task, answer the questions and approve the plan. The script does the rest: it
+ends each finished session and starts the next one.
+
+```
+requirements → architect → you approve the plan → development
+```
+
+hone asks for a new session per phase, so that no phase inherits the context of the one before. By hand that is
+`/exit` and the next command, twice per task and for every task you run side by side. hone-flow is one bash script that
+does it, with no agent on top and no tokens of its own.
+
+## Requirements
+
+- Claude Code with the hone plugin installed in your project
+- git, `jq` and `uuidgen`
+- [Pane](https://runpane.com), optional: there the script types `/exit` for you. In any other terminal you type
+  `/exit` when a phase is finished, and the next one starts by itself.
+
+It was written and tested on macOS.
+
+## Install
+
+```sh
+git clone https://github.com/scream4ik/hone-flow.git ~/hone-flow
+```
+
+Then put it on your `PATH`, for example with an alias in `~/.zshrc`:
+
+```sh
+alias hone-flow="$HOME/hone-flow/hone-flow"
+```
+
+In Pane, add custom commands with the full path, and pick one when you open a Pane:
+
+| Name | Command |
+|------|---------|
+| `flow` | `~/hone-flow/hone-flow` |
+| `flow arch` | `~/hone-flow/hone-flow architect` |
+
+## Use
+
+Run it in the worktree of the task. Every worktree has its own state, so tasks run side by side.
+
+| Command | What it does |
+|---------|--------------|
+| `hone-flow` | continues the task of this worktree, or starts a new one with requirements |
+| `hone-flow requirements [task]` | starts with requirements |
+| `hone-flow architect [task]` | starts with the architect, without requirements (hone's Fast Track) |
+| `hone-flow development` | runs a plan that you have approved |
+| `hone-flow --new <phase> [task]` | starts the phase in a new session, even when an unfinished one could be resumed |
+| `hone-flow --help` | prints the usage |
+
+`req`, `arch` and `dev` work too. Without a task, the agent asks for it. Quote a task that you give:
+`hone-flow arch "fix the sorting of the report"`.
+
+- **Stopped halfway?** Leave a session with `/exit` before its phase is finished, and the flow stops. `hone-flow`
+  resumes that session.
+- **After development** the session stays open, for changes to the pull request. End it with `/exit` yourself, before
+  you remove the worktree: hone's last hook needs it.
+- **Another task in the same worktree** starts with `hone-flow requirements` or `hone-flow architect`. Plain
+  `hone-flow` would reopen the last development session.
+
+## When a phase counts as finished
+
+The agent writes `plans/flow-phase-done`, as [phase.md](phase.md) tells it to, and then the script checks the result
+itself:
+
+| Phase | The agent may finish it when | The script checks |
+|-------|------------------------------|-------------------|
+| requirements | they are ready, and you accepted the HIGH and MEDIUM assumptions, if there are any | the status in `plans/requirements.md` |
+| architect | you approved the plan | `hone check-plan` finds no problems |
+
+That you approved the plan is the agent's reading of your words: the script cannot check it.
+
+In Pane, the script then waits until the agent is idle and types `/exit`, so that hone's `SessionEnd` hook records the
+session. It types nothing while the input box holds text. When a check fails, or the session is still open after about
+a minute, it leaves the session alone and sends you a Pane notification.
+
+## Settings
+
+Sessions run in Claude Code's `auto` permission mode. These variables change the models and the effort:
+
+| Variable | Default | Phases |
+|----------|---------|--------|
+| `HONE_FLOW_PLAN_MODEL` | `opus` | requirements, architect |
+| `HONE_FLOW_PLAN_EFFORT` | `xhigh` | requirements, architect |
+| `HONE_FLOW_DEV_MODEL` | `haiku` | development |
+| `HONE_FLOW_DEV_EFFORT` | `high` | development |
+
+`HONE_FLOW_HONE` is the path of the `hone` command, when you load the plugin with `--plugin-dir` instead of installing
+it.
+
+## Files
+
+- `hone-flow`: the script.
+- `phase.md`: the rules each session gets through `--append-system-prompt-file`. hone itself is not changed.
+- `<git dir>/hone-flow`: the current phase and session of a worktree. It goes away with the worktree.
+
+## Tests
+
+```sh
+tests/run.sh
+```
+
+They run the script against stubs of `claude`, `hone` and `runpane`, so they cost nothing. How the agents follow
+`phase.md` they cannot show: after a change to it, run a small task with cheap models.
+
+## License
+
+[Apache License 2.0](LICENSE)

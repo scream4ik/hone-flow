@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stands in for Pane's command: an idle tab, with text in its input box when TYPED is true.
+echo "$*" >> "$CASE/runpane.log"
+case "$*" in
+  *"panels screen"*)
+    echo "{\"state\":{\"activityStatus\":\"idle\"},\"composer\":{\"isPresent\":true,\"hasUndeliveredText\":${TYPED:-false}}}" ;;
+  *"--keys enter"*) touch "$CASE/exit-typed" ;;
+esac

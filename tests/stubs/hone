@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for the hone command: `check-plan` passes unless HONE_RC says otherwise.
+exit "${HONE_RC:-0}"

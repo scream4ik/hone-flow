@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# hone-flow: runs hone's phases one after another in this terminal, each in a fresh Claude Code session.
+#
+#   hone-flow                      continue the task of this worktree, or start a new one with requirements
+#   hone-flow requirements [task]  start with requirements
+#   hone-flow architect [task]     start with the architect (Fast Track)
+#   hone-flow development          run a plan that you have approved
+#   hone-flow --new <phase>        start the phase in a new session, even when an unfinished one could be resumed
+#
+# A phase ends when its agent writes plans/flow-phase-done (phase.md tells it when) and the check of the phase passes.
+# Then, in Pane, the script types /exit into this tab, so that hone's SessionEnd hook runs, and starts the next phase.
+# Outside Pane, type /exit yourself: the next phase starts all the same.
+
+set -u
+
+# The folder of this script, also when it is run through a symlink.
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+readonly RULES="$here/phase.md"
+readonly PLAN_MODEL="${HONE_FLOW_PLAN_MODEL:-opus}" PLAN_EFFORT="${HONE_FLOW_PLAN_EFFORT:-xhigh}"
+readonly DEV_MODEL="${HONE_FLOW_DEV_MODEL:-haiku}" DEV_EFFORT="${HONE_FLOW_DEV_EFFORT:-high}"
+readonly POLL="${HONE_FLOW_POLL:-2}"
+readonly RUNPANE="${PANE_RUNPANE_BIN:-runpane}"
+
+say() { printf '── hone-flow: %s\n' "$*"; }
+die() { printf 'hone-flow: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+fresh=0
+phase=""
+[ "${1:-}" != --new ] || { fresh=1; shift; [ $# -gt 0 ] || usage 1; }
+case "${1:-}" in
+  "") ;;
+  req|requirements) phase=requirements; shift ;;
+  arch|architect) phase=architect; shift ;;
+  dev|development) phase=development; shift ;;
+  -h|--help) usage ;;
+  *) usage 1 ;;
+esac
+task="$*"
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run it inside a git repository"
+cd "$root" || exit 1
+readonly STATE="$(git rev-parse --absolute-git-dir)/hone-flow"  # each worktree has its own
+readonly DONE="plans/flow-phase-done"
+main_root="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+
+# The hone command of the version installed for this project: Claude Code puts it on the PATH of its own shell only.
+hone_bin() {
+  if [ -n "${HONE_FLOW_HONE:-}" ]; then echo "$HONE_FLOW_HONE"; return; fi
+  local dir
+  dir="$(jq -r --arg p "$main_root" '[(.plugins // .)["hone@hone"][]? | select(.scope == "user" or .projectPath == $p)
+    | .installPath][0] // empty' ~/.claude/plugins/installed_plugins.json 2>/dev/null)"
+  [ -z "$dir" ] || echo "$dir/bin/hone"
+}
+
+saved() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null; }
+save() { printf 'phase=%s\nsession=%s\n' "$1" "$2" > "$STATE"; }
+has_transcript() { [ -n "$1" ] && ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl" >/dev/null 2>&1; }
+marked() { [ "$(tr -d '[:space:]' 2>/dev/null < "$DONE")" = "$1" ]; }
+req_ready() { grep -qE 'Completeness[*:` ]*IMPLEMENTATION_READY' plans/requirements.md 2>/dev/null; }
+
+# check <phase>: whether what the phase wrote is ready for the next one. Prints the reason when it is not.
+check() {
+  local hone out
+  case "$1" in
+    requirements) req_ready || { echo "plans/requirements.md is not IMPLEMENTATION_READY"; return 1; } ;;
+    architect)
+      [ -f plans/implementation-plan.md ] || { echo "there is no plans/implementation-plan.md"; return 1; }
+      hone="$(hone_bin)"
+      [ -x "$hone" ] || { echo "the hone command of this project was not found"; return 1; }
+      out="$("$hone" check-plan 2>&1)" || { echo "hone check-plan reports problems"; return 1; } ;;
+  esac
+}
+
+next_of() { case "$1" in requirements) echo architect ;; architect) echo development ;; esac; }
+
+tell() { "$RUNPANE" notify --ui info --title "hone-flow, $(basename "$root"): $1" --json >/dev/null 2>&1; }
+
+# Whether this tab's agent waits for input with nothing typed: only then may /exit be typed.
+at_empty_prompt() {
+  "$RUNPANE" panels screen --panel "$PANE_PANEL_ID" --limit 5 --json 2>/dev/null |
+    jq -e '.state.activityStatus == "idle" and .composer.isPresent and (.composer.hasUndeliveredText | not)' >/dev/null
+}
+
+# Runs beside the session: once the phase is marked done and checked, types /exit into this tab.
+watch_phase() {
+  local reason waits=0 told=0
+  while sleep "$POLL"; do
+    marked "$1" || { waits=0; continue; }
+    if ! reason="$(check "$1")"; then
+      rm -f "$DONE"
+      tell "$1 is not finished: $reason"
+      continue
+    fi
+    if at_empty_prompt && sleep 1 && at_empty_prompt && marked "$1"; then
+      "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --text "/exit" --yes --json >/dev/null 2>&1
+      sleep 1
+      "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --keys enter --yes --json >/dev/null 2>&1
+      sleep 20  # the session's end kills this watcher
+    fi
+    waits=$((waits + 1))
+    if [ "$waits" -ge 30 ] && [ "$told" = 0 ]; then
+      told=1
+      tell "$1 is finished, but its session is still open. Type /exit to go on"
+    fi
+  done
+}
+
+# run_phase <phase> <session to resume, or ""> <task>
+run_phase() {
+  local model="$PLAN_MODEL" effort="$PLAN_EFFORT" id="$2" prompt="/hone:$1${3:+ $3}" watcher=""
+  [ "$1" != development ] || { model="$DEV_MODEL"; effort="$DEV_EFFORT"; }
+  set -- "$1" --permission-mode auto --model "$model" --effort "$effort" --append-system-prompt-file "$RULES"
+  local name="$1"; shift
+  if [ -n "$id" ]; then
+    set -- "$@" --resume "$id"
+  else
+    rm -f "$DONE"
+    id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+    set -- "$@" --session-id "$id" "$prompt"
+  fi
+  save "$name" "$id"
+  if [ "$name" != development ] && [ -n "${PANE_PANEL_ID:-}" ]; then
+    watch_phase "$name" </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    disown "$watcher"
+  fi
+  claude "$@"
+  [ -z "$watcher" ] || { pkill -P "$watcher"; kill "$watcher"; } 2>/dev/null
+}
+
+[ -f "$RULES" ] || die "$RULES is missing"
+for tool in claude jq uuidgen; do
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+done
+
+# Where to start, and whether an unfinished session of that phase can go on.
+last="$(saved phase)"
+resume=""
+if [ -z "$phase" ]; then
+  if [ -n "$last" ]; then
+    phase="$last"
+  elif [ -f plans/progress.md ]; then
+    phase=development
+  elif [ -f plans/implementation-plan.md ]; then
+    die "plans/ holds a plan, and I cannot tell whether you approved it. Run 'hone-flow development' if you did, or 'hone-flow architect' to go on with it"
+  elif req_ready; then
+    phase=architect
+  else
+    phase=requirements
+  fi
+fi
+if [ "$fresh" = 0 ] && [ "$phase" = "$last" ]; then
+  if has_transcript "$(saved session)"; then resume="$(saved session)"; fi
+fi
+[ -z "$resume" ] || [ -z "$task" ] || die "an unfinished $phase session is here. Continue it with 'hone-flow', or start over with 'hone-flow --new $phase <task>'"
+
+while true; do
+  # A phase that was marked done before the script stopped is not opened again.
+  if [ -z "$resume" ] || [ "$phase" = development ] || ! marked "$phase" || ! check "$phase" >/dev/null; then
+    say "$phase${resume:+ (resumed)}"
+    run_phase "$phase" "$resume" "$task"
+  fi
+  [ "$phase" != development ] || exit 0
+  if ! marked "$phase"; then
+    say "$phase is not finished. Run hone-flow to continue it."
+    exit 0
+  fi
+  if ! reason="$(check "$phase")"; then
+    say "$phase is not finished: $reason. Run hone-flow to continue it."
+    exit 1
+  fi
+  rm -f "$DONE"
+  next="$(next_of "$phase")"
+  say "$phase is finished → $next (Ctrl+C stops here)"
+  phase="$next"; resume=""; task=""
+  save "$phase" ""
+  sleep 2
+done
