@@ -79,6 +79,15 @@ In Pane, the script then waits until the agent is idle and types `/exit`, so tha
 session. It types nothing while the input box holds text. When a check fails, or the session is still open after about
 a minute, it leaves the session alone and sends you a Pane notification.
 
+## Which phase is running
+
+Each session is named after its phase and worktree, such as `architect · fix-login`: Claude Code shows the name at the
+input box and in `/resume`. In Pane, the tab is renamed too: `flow: requirements`, `flow: architect`,
+`flow: development`.
+
+`runpane` has no command to rename a tab, so the script sends Pane's own rename request to its local socket, with `nc`.
+That request is not documented. If a Pane update changes it, the tab keeps its old name and the flow goes on as before.
+
 ## Settings
 
 Sessions run in Claude Code's `auto` permission mode. These variables change the models and the effort:
@@ -105,7 +114,7 @@ it.
 tests/run.sh
 ```
 
-They run the script against stubs of `claude`, `hone` and `runpane`, so they cost nothing. How the agents follow
+They run the script against stubs of `claude`, `hone`, `runpane` and `nc`, so they cost nothing. How the agents follow
 `phase.md` they cannot show: after a change to it, run a small task with cheap models.
 
 ## License

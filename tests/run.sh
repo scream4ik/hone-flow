@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs hone-flow against stubs of claude, hone and runpane: no model, no network. The cases run side by side.
+# Runs hone-flow against stubs of claude, hone, runpane and nc: no model, no network. The cases run side by side.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
@@ -18,7 +18,7 @@ flow() {
   [ -d "$CASE/repo/.git" ] || git init -q "$CASE/repo"
   (cd "$CASE/repo" && env -u PANE_PANEL_ID PATH="$here/stubs:$PATH" CLAUDE_CONFIG_DIR="$CASE/config" \
     HONE_FLOW_HONE="$here/stubs/hone" PANE_RUNPANE_BIN="$here/stubs/runpane" HONE_FLOW_POLL=0.5 \
-    "${vars[@]}" "$tmp/bin/hone-flow" "$@" >> "$CASE/out" 2>&1)
+    PANE_INSTANCE=test "${vars[@]}" "$tmp/bin/hone-flow" "$@" >> "$CASE/out" 2>&1)
 }
 
 fail() { echo "  $1"; return 1; }
@@ -52,6 +52,16 @@ t_types_exit_in_pane() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=40 -- && ran "requirements architect development" &&
     silent "nobody typed" claude.log && [ "$(grep -c -- '--text /exit' "$CASE/runpane.log")" = 2 ]
 }
+t_names_the_tab_and_the_session_after_the_phase() {
+  flow "$1" PANE_PANEL_ID=p1 WAIT=40 -- && sleep 1 &&
+    said '"args":["p1",{"title":"flow: requirements"}]' nc.log && said '{"title":"flow: architect"}' nc.log &&
+    said '{"title":"flow: development"}' nc.log && said "-test/daemon.sock" nc.log &&
+    said "--name architect · repo" claude.log
+}
+t_goes_on_when_pane_does_not_rename_the_tab() {
+  flow "$1" PANE_PANEL_ID=p1 WAIT=40 NC_RC=1 -- && ran "requirements architect development" && silent "nc" out
+}
+t_renames_nothing_outside_pane() { flow "$1" -- && [ ! -f "$CASE/nc.log" ]; }
 t_leaves_typed_text_alone_in_pane() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=12 TYPED=true -- architect task && silent "panels input" runpane.log
 }

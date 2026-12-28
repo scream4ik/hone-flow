@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stands in for nc: keeps the request that would go to Pane's socket.
+{ echo "$*"; cat; } >> "$CASE/nc.log"
+exit "${NC_RC:-0}"

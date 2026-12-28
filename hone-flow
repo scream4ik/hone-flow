@@ -81,6 +81,16 @@ next_of() { case "$1" in requirements) echo architect ;; architect) echo develop
 
 tell() { "$RUNPANE" notify --ui info --title "hone-flow, $(basename "$root"): $1" --json >/dev/null 2>&1; }
 
+# Names this tab in Pane after the phase. runpane has no command for that, so this sends the request of Pane's own rename
+# to its socket. The request is not documented: when Pane stops taking it, the tab keeps its name and nothing else changes.
+name_tab() {
+  [ -n "${PANE_PANEL_ID:-}" ] && [ -n "${PANE_INSTANCE:-}" ] && command -v nc >/dev/null || return 0
+  jq -cn --arg id "$PANE_PANEL_ID" --arg title "flow: $1" \
+    '{type: "request", id: 1, channel: "panels:update", args: [$id, {title: $title}]}' |
+    nc -U -w 2 "/tmp/pane-daemon-$(id -u)-$PANE_INSTANCE/daemon.sock" >/dev/null 2>&1 &
+  disown "$!"
+}
+
 # Whether this tab's agent waits for input with nothing typed: only then may /exit be typed.
 at_empty_prompt() {
   "$RUNPANE" panels screen --panel "$PANE_PANEL_ID" --limit 5 --json 2>/dev/null |
@@ -115,7 +125,8 @@ watch_phase() {
 run_phase() {
   local model="$PLAN_MODEL" effort="$PLAN_EFFORT" id="$2" prompt="/hone:$1${3:+ $3}" watcher=""
   [ "$1" != development ] || { model="$DEV_MODEL"; effort="$DEV_EFFORT"; }
-  set -- "$1" --permission-mode auto --model "$model" --effort "$effort" --append-system-prompt-file "$RULES"
+  set -- "$1" --permission-mode auto --model "$model" --effort "$effort" --append-system-prompt-file "$RULES" \
+    --name "$1 · $(basename "$root")"
   local name="$1"; shift
   if [ -n "$id" ]; then
     set -- "$@" --resume "$id"
@@ -125,6 +136,7 @@ run_phase() {
     set -- "$@" --session-id "$id" "$prompt"
   fi
   save "$name" "$id"
+  name_tab "$name"
   if [ "$name" != development ] && [ -n "${PANE_PANEL_ID:-}" ]; then
     watch_phase "$name" </dev/null >/dev/null 2>&1 &
     watcher=$!
