@@ -72,6 +72,30 @@ t_gives_the_flags_to_a_resumed_session() {
   flow "$1" QUIT_AT=1 -- && flow "$1" QUIT_AT=2 -- -- --remote-control && ran "requirements resumed" &&
     said "--remote-control --resume" claude.log
 }
+t_keeps_the_flags_of_a_task_that_goes_on() {
+  local dir='../my "docs" $HOME `x`'
+  flow "$1" QUIT_AT=1 -- requirements one -- --add-dir "$dir" --remote-control && flow "$1" -- &&
+    ran "requirements resumed architect development" && said "with --add-dir $dir --remote-control" out &&
+    [ "$(grep -cF -- "--add-dir $dir --remote-control --" "$CASE/claude.log")" = 4 ]
+}
+t_replaces_the_saved_flags() {
+  flow "$1" QUIT_AT=1 -- architect one -- --verbose && flow "$1" QUIT_AT=2 -- -- --chrome &&
+    flow "$1" QUIT_AT=3 -- && [ "$(grep -c -- --verbose "$CASE/claude.log")" = 1 ] &&
+    [ "$(grep -c -- '--chrome --resume' "$CASE/claude.log")" = 2 ]
+}
+t_drops_the_saved_flags_after_two_empty_dashes() {
+  flow "$1" QUIT_AT=1 -- architect one -- --verbose && flow "$1" QUIT_AT=2 -- -- && flow "$1" QUIT_AT=3 -- &&
+    ran "architect resumed resumed" && [ "$(grep -c -- --verbose "$CASE/claude.log")" = 1 ]
+}
+t_starts_a_new_task_without_the_saved_flags() {
+  flow "$1" QUIT_AT=1 -- architect one -- --verbose && flow "$1" QUIT_AT=2 -- requirements two &&
+    flow "$1" QUIT_AT=3 -- --new requirements three && ran "architect requirements requirements" &&
+    [ "$(grep -c -- --verbose "$CASE/claude.log")" = 1 ]
+}
+t_goes_on_with_a_state_file_without_flags() {
+  flow "$1" QUIT_AT=1 -- architect one && sed -i.bak '/^flags=/d' "$CASE/repo/.git/hone-flow" &&
+    flow "$1" QUIT_AT=2 -- && ran "architect resumed" && silent "syntax" out && silent ", with" out
+}
 t_refuses_flags_that_break_the_flow() {
   local f
   for f in --cloud --cloud=x --resume -p --worktree --bare --append-system-prompt-file; do

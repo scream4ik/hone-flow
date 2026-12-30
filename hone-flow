@@ -44,8 +44,10 @@ case "${1:-}" in
 esac
 task=""
 while [ $# -gt 0 ] && [ "$1" != -- ]; do task="$task${task:+ }$1"; shift; done
-[ $# -eq 0 ] || shift
+flags_given=0
+[ $# -eq 0 ] || { flags_given=1; shift; }  # also with nothing after the --, which drops the saved flags
 claude_flags=("$@")
+named="$phase"
 
 # The phases share plans/ of this worktree and one terminal, and this script picks the session: these flags break that.
 for flag in "$@"; do
@@ -79,7 +81,7 @@ hone_bin() {
 }
 
 saved() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null; }
-save() { printf 'phase=%s\nsession=%s\n' "$1" "$2" > "$STATE"; }
+save() { printf 'phase=%s\nsession=%s\nflags=%s\n' "$1" "$2" "$flags_json" > "$STATE"; }
 has_transcript() { [ -n "$1" ] && ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl" >/dev/null 2>&1; }
 marked() { [ "$(tr -d '[:space:]' 2>/dev/null < "$DONE")" = "$1" ]; }
 req_ready() { grep -qE 'Completeness[*:` ]*IMPLEMENTATION_READY' plans/requirements.md 2>/dev/null; }
@@ -191,12 +193,22 @@ fi
 if [ "$fresh" = 0 ] && [ "$phase" = "$last" ]; then
   if has_transcript "$(saved session)"; then resume="$(saved session)"; fi
 fi
+
+# A task that goes on keeps its flags. Naming requirements or architect without resuming it starts a new task.
+if [ "$flags_given" = 0 ] && { [ -n "$resume" ] || [ -z "$named" ] || [ "$named" = development ]; }; then
+  eval "claude_flags=($(saved flags | jq -r '@sh' 2>/dev/null))"  # @sh quotes every flag for the shell
+fi
+flags_json="[]"
+for flag in ${claude_flags[@]+"${claude_flags[@]}"}; do
+  flags_json="$(jq -cn --argjson all "$flags_json" --arg flag "$flag" '$all + [$flag]')"
+done
+
 [ -z "$resume" ] || [ -z "$task" ] || die "an unfinished $phase session is here. Continue it with 'hone-flow', or start over with 'hone-flow --new $phase <task>'"
 
 while true; do
   # A phase that was marked done before the script stopped is not opened again.
   if [ -z "$resume" ] || [ "$phase" = development ] || ! marked "$phase" || ! check "$phase" >/dev/null; then
-    say "$phase${resume:+ (resumed)}"
+    say "$phase${resume:+ (resumed)}${claude_flags[0]+, with ${claude_flags[*]}}"
     run_phase "$phase" "$resume" "$task"
   fi
   [ "$phase" != development ] || exit 0

@@ -112,7 +112,12 @@ hone-flow arch "fix the sorting of the report" -- --remote-control --add-dir ../
 ```
 
 With [`--remote-control`](https://code.claude.com/docs/en/remote-control) the sessions run on your computer and you can
-answer them from claude.ai or the Claude app. The flags are not saved: give them again when you continue a task.
+answer them from claude.ai or the Claude app.
+
+The flags are saved for the task: `hone-flow` continues it with the same ones and prints them. Give others after `--` to
+replace them, or nothing after it (`hone-flow --`) to drop them. A new task, started with `hone-flow requirements` or
+`hone-flow architect`, starts without them. They are stored as plain text, so give no secrets.
+
 `--model` and `--effort` would hold for all phases: use the variables above to set them apart.
 Claude Code may ask in every phase whether it can trust a directory from `--add-dir`.
 
@@ -123,7 +128,7 @@ repository, without `plans/`, so the next phase would not see the work of the la
 
 - `hone-flow`: the script.
 - `phase.md`: the rules each session gets through `--append-system-prompt-file`. hone itself is not changed.
-- `<git dir>/hone-flow`: the current phase and session of a worktree. It goes away with the worktree.
+- `<git dir>/hone-flow`: the current phase, session and flags of a worktree. It goes away with the worktree.
 
 ## Tests
 
