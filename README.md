@@ -52,6 +52,7 @@ Run it in the worktree of the task. Every worktree has its own state, so tasks r
 | `hone-flow development` | runs a plan that you have approved |
 | `hone-flow --new <phase> [task]` | starts the phase in a new session, even when an unfinished one could be resumed |
 | `hone-flow --help` | prints the usage |
+| `hone-flow ... -- <flags>` | gives [flags of `claude`](#flags-of-claude) to every session |
 
 `req`, `arch` and `dev` work too. Without a task, the agent asks for it. Quote a task that you give:
 `hone-flow arch "fix the sorting of the report"`.
@@ -101,6 +102,22 @@ Sessions run in Claude Code's `auto` permission mode. These variables change the
 
 `HONE_FLOW_HONE` is the path of the `hone` command, when you load the plugin with `--plugin-dir` instead of installing
 it.
+
+### Flags of `claude`
+
+Everything after `--` goes to `claude`, in every phase of this run:
+
+```sh
+hone-flow arch "fix the sorting of the report" -- --remote-control --add-dir ../docs
+```
+
+With [`--remote-control`](https://code.claude.com/docs/en/remote-control) the sessions run on your computer and you can
+answer them from claude.ai or the Claude app. The flags are not saved: give them again when you continue a task.
+`--model` and `--effort` would hold for all phases: use the variables above to set them apart.
+Claude Code may ask in every phase whether it can trust a directory from `--add-dir`.
+
+Flags that would break the flow are refused, `--cloud` among them: each cloud session has its own copy of the
+repository, without `plans/`, so the next phase would not see the work of the last one.
 
 ## Files
 

@@ -62,6 +62,24 @@ t_goes_on_when_pane_does_not_rename_the_tab() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=40 NC_RC=1 -- && ran "requirements architect development" && silent "nc" out
 }
 t_renames_nothing_outside_pane() { flow "$1" -- && [ ! -f "$CASE/nc.log" ]; }
+t_gives_the_flags_after_two_dashes_to_every_session() {
+  flow "$1" -- requirements fix login -- --add-dir "../my docs" --remote-control &&
+    ran "requirements architect development" && said "/hone:requirements fix login" claude.log &&
+    silent "login --" claude.log &&
+    [ "$(grep -c -- '--add-dir ../my docs --remote-control --session-id' "$CASE/claude.log")" = 3 ]
+}
+t_gives_the_flags_to_a_resumed_session() {
+  flow "$1" QUIT_AT=1 -- && flow "$1" QUIT_AT=2 -- -- --remote-control && ran "requirements resumed" &&
+    said "--remote-control --resume" claude.log
+}
+t_refuses_flags_that_break_the_flow() {
+  local f
+  for f in --cloud --cloud=x --resume -p --worktree --bare --append-system-prompt-file; do
+    ! flow "$1" -- architect task -- --verbose "$f" || fail "$f was taken" || return 1
+    said "$f does not work here" out || return 1
+  done
+  [ ! -f "$CASE/claude.log" ]
+}
 t_leaves_typed_text_alone_in_pane() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=12 TYPED=true -- architect task && silent "panels input" runpane.log
 }

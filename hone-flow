@@ -6,6 +6,7 @@
 #   hone-flow architect [task]     start with the architect (Fast Track)
 #   hone-flow development          run a plan that you have approved
 #   hone-flow --new <phase>        start the phase in a new session, even when an unfinished one could be resumed
+#   hone-flow ... -- <flags>       give every session these flags of claude, such as -- --remote-control
 #
 # A phase ends when its agent writes plans/flow-phase-done (phase.md tells it when) and the check of the phase passes.
 # Then, in Pane, the script types /exit into this tab, so that hone's SessionEnd hook runs, and starts the next phase.
@@ -28,20 +29,39 @@ readonly RUNPANE="${PANE_RUNPANE_BIN:-runpane}"
 
 say() { printf '── hone-flow: %s\n' "$*"; }
 die() { printf 'hone-flow: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 fresh=0
 phase=""
 [ "${1:-}" != --new ] || { fresh=1; shift; [ $# -gt 0 ] || usage 1; }
 case "${1:-}" in
-  "") ;;
+  ""|--) ;;
   req|requirements) phase=requirements; shift ;;
   arch|architect) phase=architect; shift ;;
   dev|development) phase=development; shift ;;
   -h|--help) usage ;;
   *) usage 1 ;;
 esac
-task="$*"
+task=""
+while [ $# -gt 0 ] && [ "$1" != -- ]; do task="$task${task:+ }$1"; shift; done
+[ $# -eq 0 ] || shift
+claude_flags=("$@")
+
+# The phases share plans/ of this worktree and one terminal, and this script picks the session: these flags break that.
+for flag in "$@"; do
+  case "${flag%%=*}" in
+    --cloud|--remote|--environment|--teleport)
+      die "$flag does not work here: a cloud session has its own copy of the repository, without plans/. To use the sessions from claude.ai or your phone, give --remote-control" ;;
+    -w|--worktree|--desktop|--bg|--background|-p|--print)
+      die "$flag does not work here: the phases run one after another in this terminal and worktree" ;;
+    -r|--resume|-c|--continue|--session-id|--fork-session|--from-pr)
+      die "$flag does not work here: hone-flow picks the session itself" ;;
+    --append-system-prompt-file)
+      die "$flag does not work here: hone-flow gives its own rules with it" ;;
+    --bare|--safe-mode|--disable-slash-commands)
+      die "$flag does not work here: it turns hone off" ;;
+  esac
+done
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run it inside a git repository"
 cd "$root" || exit 1
@@ -126,8 +146,9 @@ run_phase() {
   local model="$PLAN_MODEL" effort="$PLAN_EFFORT" id="$2" prompt="/hone:$1${3:+ $3}" watcher=""
   [ "$1" != development ] || { model="$DEV_MODEL"; effort="$DEV_EFFORT"; }
   set -- "$1" --permission-mode auto --model "$model" --effort "$effort" --append-system-prompt-file "$RULES" \
-    --name "$1 · $(basename "$root")"
+    --name "$1 · $(basename "$root")" ${claude_flags[@]+"${claude_flags[@]}"}
   local name="$1"; shift
+  # The session flag stays between the user's flags and the task: a flag that takes a list would swallow the task.
   if [ -n "$id" ]; then
     set -- "$@" --resume "$id"
   else
