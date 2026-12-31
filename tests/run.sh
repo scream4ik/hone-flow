@@ -148,13 +148,15 @@ state() { [ "$(sed -n "s/^$1=//p" "$CASE/repo/.git/hone-flow")" = "$2" ] || fail
 
 t_runs_development_in_the_cloud_and_brings_it_back() {
   cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"
-  cloud_says "$1" 1 question "$QUESTION"; cloud_says "$1" 1 stopped '{"text":"I wait"}'
-  cloud_says "$1" 2 stopped '{"text":"done"}'
+  cloud_says "$1" 1 question "$QUESTION"; cloud_says "$1" 1 stopped '{"text":"I wait","heard":[]}'
+  cloud_says "$1" 2 stopped '{"text":"I still wait","heard":[]}'
+  cloud_says "$1" 2 stopped '{"text":"**done** with `x`","heard":["MARK"]}'
   flow "$1" REPLIES='{"answer":"B","note":"fast"}' -- --cloud architect task &&
     said "/hone:architect task" claude.log && said "Work on the branch feat/x" claude.log &&
     said "pull request to develop" claude.log && said "--model haiku --effort high --permission-mode auto" claude.log &&
     said 'cloud session started on cloud-checkpoint/feat/x with a plan' claude.log &&
-    said '-p My answer to "A or B?": B. fast --cloud session_1' claude.log && silent "I wait" runpane.log &&
+    said '-p My answer to "A or B?": B. fast [answer ' claude.log && silent "wait" runpane.log &&
+    said "--context done with x" runpane.log &&
     said "feat/x is ready" runpane.log && said "--teleport session_1" claude.log && state cloud no &&
     state session home-1 && [ ! -e "$CASE/repo.cloud-start" ] && origin_has feat/x &&
     flow "$1" -- && said "--resume home-1" claude.log && [ "$(grep -c "Work on the branch" "$CASE/claude.log")" = 1 ]
@@ -170,13 +172,27 @@ t_asks_in_the_terminal_without_pane() {
   cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"
   cloud_says "$1" 1 question "$QUESTION"; cloud_says "$1" 2 stopped '{"text":"done"}'
   echo "neither" | flow "$1" REPLIES='{"unavailable":"off","next":"x"}' -- --cloud architect task &&
-    said '-p My answer to "A or B?": neither --cloud' claude.log && said "A or B?" out
+    said '-p My answer to "A or B?": neither [answer ' claude.log && said "A or B?" out
 }
 t_tries_again_to_bring_a_cloud_session_back() {
   cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"; cloud_says "$1" 1 stopped '{"text":"done"}'
   ! flow "$1" TELEPORT_RC=1 -- --cloud architect task && said "could not be brought here" out &&
     state cloud session_1 && flow "$1" -- && state session home-1 &&
     [ "$(grep -c "Work on the branch" "$CASE/claude.log")" = 1 ]
+}
+t_brings_a_cloud_session_back_again_when_nothing_was_written_here() {
+  cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"; cloud_says "$1" 1 stopped '{"text":"done"}'
+  flow "$1" SILENT=1 -- --cloud architect task && state cloud session_1 && flow "$1" -- && state session home-1
+}
+t_shows_the_start_of_a_long_message() {
+  local long; long="$(printf 'word %.0s' $(seq 1 100))"
+  cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"; cloud_says "$1" 1 stopped "{\"text\":\"$long\"}"
+  flow "$1" -- --cloud architect task && said "word word… --headline" runpane.log &&
+    [ "$(grep -o word "$CASE/runpane.log" | wc -l)" -lt 50 ] && said "$long" repo/.git/hone-flow.message.md
+}
+t_says_when_hone_is_not_installed() {
+  ! flow "$1" HONE_FLOW_HONE= HOME="$tmp" -- architect task && said "claude plugin install hone@hone" out &&
+    [ ! -f "$CASE/claude.log" ]
 }
 t_says_what_the_cloud_needs() {
   ! flow "$1" -- --cloud architect task && said "needs scripts/cloud-checkpoint.sh" out && [ ! -f "$CASE/claude.log" ] &&

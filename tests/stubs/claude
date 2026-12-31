@@ -5,16 +5,20 @@
 #   STATUS      the completeness status of the requirements
 #   DEV_WAIT=n  a development session stays open for n seconds
 #   TELEPORT_RC the exit code of --teleport
+#   SILENT      a teleported session gets no message, so it leaves no file
+# MARK in a message stands for the mark of the answer that the session was given.
 # A cloud session sends the messages of $CASE/cloud-<n> after the n-th text it was given.
 say() {
   local file="$CASE/cloud-$1" kind json last ref=refs/heads/cloud-messages/feat/x
   [ -f "$file" ] || return 0
   while IFS=$'\t' read -r kind json; do
+    json="${json//MARK/$mark}"
     last="$(git ls-remote origin "$ref" | cut -f1)"
     json="$(jq -c --arg k "$kind" '. + {kind: $k, session: "session_1"}' <<< "$json")"
     git push -q origin "$(git commit-tree "$(git mktree </dev/null)" ${last:+-p "$last"} -m "$kind" -m "$json"):$ref"
   done < "$file"
 }
+mark="$(sed -nE 's/.*\[answer ([0-9a-f]{6})\]$/\1/p' <<< "${2:-}")"
 [ "$1" != say-now ] || { say now; exit; }
 echo "$*" >> "$CASE/claude.log"
 texts="$(grep -c -- '--cloud' "$CASE/claude.log")"
@@ -27,6 +31,7 @@ esac
 case "$*" in
   *--teleport*)
     [ "${TELEPORT_RC:-0}" = 0 ] || exit "$TELEPORT_RC"
+    [ -z "${SILENT:-}" ] || exit 0
     dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -d '\n' | tr -c 'a-zA-Z0-9' '-')"
     mkdir -p "$dir"; sleep 1; touch "$dir/home-1.jsonl"; exit ;;
 esac
