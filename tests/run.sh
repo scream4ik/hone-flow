@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs hone-flow against stubs of claude, hone, runpane and nc: no model, no network. The cases run side by side.
+# Runs hone-flow against stubs of claude, gh, hone, runpane and nc: no model, no network. The cases run side by side.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/hone-flow.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
 ln -s "$here/../hone-flow" "$tmp/bin/hone-flow"  # through a symlink, as people install it
@@ -17,8 +17,8 @@ flow() {
   mkdir -p "$CASE/repo"
   [ -d "$CASE/repo/.git" ] || git init -q "$CASE/repo"
   (cd "$CASE/repo" && env -u PANE_PANEL_ID PATH="$here/stubs:$PATH" CLAUDE_CONFIG_DIR="$CASE/config" \
-    HONE_FLOW_HONE="$here/stubs/hone" PANE_RUNPANE_BIN="$here/stubs/runpane" HONE_FLOW_POLL=0.5 \
-    PANE_INSTANCE=test "${vars[@]}" "$tmp/bin/hone-flow" "$@" >> "$CASE/out" 2>&1)
+    HONE_FLOW_HONE="$here/stubs/hone" PANE_RUNPANE_BIN="$here/stubs/runpane" HONE_FLOW_POLL=0.5 HONE_FLOW_CLOUD_POLL=0.3 HONE_FLOW_PR_POLL=0.5 \
+    PANE_INSTANCE=test "${vars[@]}" perl -e 'alarm 40; exec @ARGV' "$tmp/bin/hone-flow" "$@" >> "$CASE/out" 2>&1)
 }
 
 fail() { echo "  $1"; return 1; }
@@ -117,6 +117,87 @@ t_leaves_typed_text_alone_in_pane() {
 t_keeps_the_session_of_a_bad_plan_in_pane() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=12 HONE_RC=1 -- architect task
   ran "architect" 2>/dev/null; silent "panels input" runpane.log && said "notify" runpane.log
+}
+
+# cloud_repo <case>: a repository with an origin and the scripts that a project brings for its cloud sessions
+cloud_repo() {
+  CASE="$tmp/$1"
+  mkdir -p "$CASE/repo/scripts"
+  git init -q --bare "$CASE/origin.git"
+  cd "$CASE/repo" && git init -q -b develop && git remote add origin "$CASE/origin.git"
+  git config user.name t && git config user.email t@t && echo plans/ > .gitignore
+  cat > scripts/cloud-checkpoint.sh <<'S'
+#!/usr/bin/env bash
+set -e
+b=$(git branch --show-current); export GIT_INDEX_FILE=$(git rev-parse --absolute-git-dir)/ckpt
+git read-tree HEAD; git add -f plans
+c=$(git commit-tree "$(git write-tree)" -p HEAD -m "chore: checkpoint of $b")
+git push -q -f origin "$c:refs/heads/cloud-checkpoint/$b"; git update-ref refs/worktree/cloud-checkpoint "$c"
+S
+  printf '#!/bin/sh\n' > scripts/cloud-message.sh
+  chmod +x scripts/*
+  git add -A && git commit -qm base && git push -q -u origin develop && git switch -q -c feat/x
+  cd - >/dev/null
+}
+# cloud_says <case> <n> <kind> <json>: a message that the cloud session sends after the n-th text it was given
+cloud_says() { printf '%s\t%s\n' "$3" "$4" >> "$tmp/$1/cloud-$2"; }
+readonly QUESTION='{"title":"A or B?","context":"why","choices":[{"label":"A"},{"label":"B"}]}'
+origin_has() { git ls-remote --exit-code "$CASE/origin.git" "refs/heads/$1" >/dev/null || fail "origin has no $1"; }
+origin_lacks() { ! git ls-remote --exit-code "$CASE/origin.git" "refs/heads/$1" >/dev/null || fail "origin has $1"; }
+state() { [ "$(sed -n "s/^$1=//p" "$CASE/repo/.git/hone-flow")" = "$2" ] || fail "$1 is not '$2'"; }
+
+t_runs_development_in_the_cloud_and_brings_it_back() {
+  cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"
+  cloud_says "$1" 1 question "$QUESTION"; cloud_says "$1" 1 stopped '{"text":"I wait"}'
+  cloud_says "$1" 2 stopped '{"text":"done"}'
+  flow "$1" REPLIES='{"answer":"B","note":"fast"}' -- --cloud architect task &&
+    said "/hone:architect task" claude.log && said "Work on the branch feat/x" claude.log &&
+    said "pull request to develop" claude.log && said "--model haiku --effort high --permission-mode auto" claude.log &&
+    said 'cloud session started on cloud-checkpoint/feat/x with a plan' claude.log &&
+    said '-p My answer to "A or B?": B. fast --cloud session_1' claude.log && silent "I wait" runpane.log &&
+    said "feat/x is ready" runpane.log && said "--teleport session_1" claude.log && state cloud no &&
+    state session home-1 && [ ! -e "$CASE/repo.cloud-start" ] && origin_has feat/x &&
+    flow "$1" -- && said "--resume home-1" claude.log && [ "$(grep -c "Work on the branch" "$CASE/claude.log")" = 1 ]
+}
+t_goes_on_watching_the_same_cloud_session() {
+  cloud_repo "$1"; cloud_says "$1" 1 failed '{"text":"rate_limit"}'
+  flow "$1" REPLIES='{"answer":"Stop watching"}' -- --cloud architect task && said "an error stopped" runpane.log &&
+    state cloud started && echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr" && cloud_says "$1" now stopped '{"text":"done"}' &&
+    (cd "$CASE/repo" && "$here/stubs/claude" say-now) && flow "$1" -- &&
+    [ "$(grep -c "Work on the branch" "$CASE/claude.log")" = 1 ] && state session home-1
+}
+t_asks_in_the_terminal_without_pane() {
+  cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"
+  cloud_says "$1" 1 question "$QUESTION"; cloud_says "$1" 2 stopped '{"text":"done"}'
+  echo "neither" | flow "$1" REPLIES='{"unavailable":"off","next":"x"}' -- --cloud architect task &&
+    said '-p My answer to "A or B?": neither --cloud' claude.log && said "A or B?" out
+}
+t_tries_again_to_bring_a_cloud_session_back() {
+  cloud_repo "$1"; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"; cloud_says "$1" 1 stopped '{"text":"done"}'
+  ! flow "$1" TELEPORT_RC=1 -- --cloud architect task && said "could not be brought here" out &&
+    state cloud session_1 && flow "$1" -- && state session home-1 &&
+    [ "$(grep -c "Work on the branch" "$CASE/claude.log")" = 1 ]
+}
+t_says_what_the_cloud_needs() {
+  ! flow "$1" -- --cloud architect task && said "needs scripts/cloud-checkpoint.sh" out && [ ! -f "$CASE/claude.log" ] &&
+    cloud_repo "$1-base" && git -C "$CASE/repo" switch -q develop && ! flow "$1-base" -- --cloud architect task &&
+    said "develop is the base branch" out && [ ! -f "$CASE/claude.log" ]
+}
+t_starts_a_new_task_without_the_cloud() {
+  cloud_repo "$1"; flow "$1" QUIT_AT=1 -- --cloud architect one && state cloud yes &&
+    flow "$1" QUIT_AT=2 -- && state cloud yes && flow "$1" QUIT_AT=3 -- --new architect two && state cloud no
+}
+t_has_conflicts_resolved_and_tidies_up_after_the_merge() {
+  cloud_repo "$1"; mkdir -p "$CASE/repo/plans"; echo "OPEN CONFLICTING https://pr/1" > "$CASE/pr"
+  git -C "$CASE/repo" push -q origin HEAD:refs/heads/cloud-checkpoint/feat/x HEAD:refs/heads/cloud-messages/feat/x
+  (sleep 5; echo "OPEN MERGEABLE https://pr/1" > "$CASE/pr"; sleep 2; echo "MERGED UNKNOWN https://pr/1" > "$CASE/pr") &
+  flow "$1" PANE_PANEL_ID=p1 DEV_WAIT=10 HONE_FLOW_CONFLICT_PROMPT=/fix-it -- development; wait
+  [ "$(grep -c -- '--text /fix-it' "$CASE/runpane.log")" = 1 ] && said "the conflicts are resolved" runpane.log &&
+    origin_lacks cloud-checkpoint/feat/x && origin_lacks cloud-messages/feat/x
+}
+t_leaves_conflicts_alone_when_told_to() {
+  cloud_repo "$1"; echo "OPEN CONFLICTING https://pr/1" > "$CASE/pr"
+  flow "$1" PANE_PANEL_ID=p1 DEV_WAIT=4 HONE_FLOW_CONFLICT_PROMPT= -- development; silent "panels input" runpane.log
 }
 
 cases="$(declare -F | sed -n 's/^declare -f t_//p')"

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stands in for gh: the pull request is the line in $CASE/pr, the default branch is develop.
+case "$*" in
+  "pr view feat/x"*) cat "$CASE/pr" 2>/dev/null ;;
+  "repo view"*) echo develop ;;
+esac

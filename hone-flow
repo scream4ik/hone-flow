@@ -6,6 +6,7 @@
 #   hone-flow architect [task]     start with the architect (Fast Track)
 #   hone-flow development          run a plan that you have approved
 #   hone-flow --new <phase>        start the phase in a new session, even when an unfinished one could be resumed
+#   hone-flow --cloud [phase]      run development in a Claude cloud session, and bring it back here with its pull request
 #   hone-flow ... -- <flags>       give every session these flags of claude, such as -- --remote-control
 #
 # A phase ends when its agent writes plans/flow-phase-done (phase.md tells it when) and the check of the phase passes.
@@ -25,15 +26,23 @@ readonly RULES="$here/phase.md"
 readonly PLAN_MODEL="${HONE_FLOW_PLAN_MODEL:-opus}" PLAN_EFFORT="${HONE_FLOW_PLAN_EFFORT:-xhigh}"
 readonly DEV_MODEL="${HONE_FLOW_DEV_MODEL:-haiku}" DEV_EFFORT="${HONE_FLOW_DEV_EFFORT:-high}"
 readonly POLL="${HONE_FLOW_POLL:-2}"
+readonly CLOUD_POLL="${HONE_FLOW_CLOUD_POLL:-20}" PR_POLL="${HONE_FLOW_PR_POLL:-60}"
 readonly RUNPANE="${PANE_RUNPANE_BIN:-runpane}"
 
 say() { printf '── hone-flow: %s\n' "$*"; }
 die() { printf 'hone-flow: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 fresh=0
+cloud_given=0
 phase=""
-[ "${1:-}" != --new ] || { fresh=1; shift; [ $# -gt 0 ] || usage 1; }
+while true; do
+  case "${1:-}" in
+    --new) fresh=1; shift; [ $# -gt 0 ] || usage 1 ;;
+    --cloud) cloud_given=1; shift ;;
+    *) break ;;
+  esac
+done
 case "${1:-}" in
   ""|--) ;;
   req|requirements) phase=requirements; shift ;;
@@ -53,7 +62,7 @@ named="$phase"
 for flag in "$@"; do
   case "${flag%%=*}" in
     --cloud|--remote|--environment|--teleport)
-      die "$flag does not work here: a cloud session has its own copy of the repository, without plans/. To use the sessions from claude.ai or your phone, give --remote-control" ;;
+      die "$flag does not work here. To run development in the cloud, give --cloud before the phase: hone-flow --cloud architect. To use the sessions from claude.ai or your phone, give --remote-control" ;;
     -w|--worktree|--desktop|--bg|--background|-p|--print)
       die "$flag does not work here: the phases run one after another in this terminal and worktree" ;;
     -r|--resume|-c|--continue|--session-id|--fork-session|--from-pr)
@@ -69,6 +78,8 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run it inside a git 
 cd "$root" || exit 1
 readonly STATE="$(git rev-parse --absolute-git-dir)/hone-flow"  # each worktree has its own
 readonly DONE="plans/flow-phase-done"
+# What the agent of a development session is asked when its pull request gets conflicts; set but empty, nothing.
+readonly CONFLICT_PROMPT="${HONE_FLOW_CONFLICT_PROMPT-The pull request of this branch has conflicts with its base branch. Merge the base branch from origin, resolve the conflicts so that both sides keep their purpose, run the checks, commit and push. Ask me when a conflict needs my decision.}"
 main_root="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 
 # The hone command of the version installed for this project: Claude Code puts it on the PATH of its own shell only.
@@ -81,7 +92,7 @@ hone_bin() {
 }
 
 saved() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null; }
-save() { printf 'phase=%s\nsession=%s\nflags=%s\n' "$1" "$2" "$flags_json" > "$STATE"; }
+save() { printf 'phase=%s\nsession=%s\nflags=%s\ncloud=%s\n' "$1" "$2" "$flags_json" "$cloud" > "$STATE"; }
 has_transcript() { [ -n "$1" ] && ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl" >/dev/null 2>&1; }
 marked() { [ "$(tr -d '[:space:]' 2>/dev/null < "$DONE")" = "$1" ]; }
 req_ready() { grep -qE 'Completeness[*:` ]*IMPLEMENTATION_READY' plans/requirements.md 2>/dev/null; }
@@ -140,10 +151,7 @@ watch_phase() {
       tell "$1 is not finished: $reason"
       continue
     fi
-    if at_empty_prompt && sleep 1 && at_empty_prompt && marked "$1"; then
-      "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --text "/exit" --yes --json >/dev/null 2>&1
-      sleep 1
-      "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --keys enter --yes --json >/dev/null 2>&1
+    if type_in "/exit"; then
       sleep 20  # the session's end kills this watcher
     fi
     waits=$((waits + 1))
@@ -154,15 +162,61 @@ watch_phase() {
   done
 }
 
-# run_phase <phase> <session to resume, or ""> <task>
+# type_in <text>: types into this tab and presses Enter, when its agent waits with nothing typed.
+type_in() {
+  at_empty_prompt && sleep 1 && at_empty_prompt || return 1
+  "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --text "$1" --yes --json >/dev/null 2>&1
+  sleep 1
+  "$RUNPANE" panels input --panel "$PANE_PANEL_ID" --keys enter --yes --json >/dev/null 2>&1
+}
+
+branch() { git branch --show-current; }
+base_branch() {
+  local base
+  base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"
+  [ -n "$base" ] || base="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null)"
+  echo "${base#origin/}"
+}
+# pr <branch>: "<state> <mergeable> <url>" of its pull request; nothing without one.
+pr() { gh pr view "$1" --json state,mergeable,url --jq '[.state, .mergeable, .url] | join(" ")' 2>/dev/null; }
+
+# Deletes the branches that carried the work of a branch to the cloud and its messages back.
+delete_cloud_branches() {
+  local kind
+  for kind in cloud-checkpoint cloud-messages; do
+    [ -z "$(git ls-remote origin "refs/heads/$kind/$1" 2>/dev/null)" ] ||
+      git push --quiet origin --delete "$kind/$1" >/dev/null 2>&1
+  done
+}
+
+# Runs beside the development session: has its agent resolve the conflicts of the pull request, and tidies up after it.
+watch_pr() {
+  local name state mergeable url asked=0
+  name="$(branch)"
+  [ -n "$name" ] || return
+  while sleep "$PR_POLL"; do
+    read -r state mergeable url <<< "$(pr "$name")"
+    case "$state $mergeable" in
+      "OPEN CONFLICTING")
+        [ "$asked" = 0 ] && type_in "$CONFLICT_PROMPT" && asked=1 ;;
+      "OPEN MERGEABLE")
+        [ "$asked" = 0 ] || { asked=0; tell "the conflicts are resolved, $url can be merged"; } ;;
+      MERGED*|CLOSED*) delete_cloud_branches "$name"; return ;;
+    esac
+  done
+}
+
+# run_phase <phase> <session to resume, or ""> <task> [cloud session to bring here instead]
 run_phase() {
-  local model="$PLAN_MODEL" effort="$PLAN_EFFORT" id="$2" prompt="/hone:$1${3:+ $3}" watcher=""
+  local model="$PLAN_MODEL" effort="$PLAN_EFFORT" id="$2" prompt="/hone:$1${3:+ $3}" watcher="" saver="" teleport="${4:-}"
   [ "$1" != development ] || { model="$DEV_MODEL"; effort="$DEV_EFFORT"; }
   set -- "$1" --permission-mode auto --model "$model" --effort "$effort" --append-system-prompt-file "$RULES" \
     --name "$1 · $(basename "$root")" ${claude_flags[@]+"${claude_flags[@]}"}
   local name="$1"; shift
   # The session flag stays between the user's flags and the task: a flag that takes a list would swallow the task.
-  if [ -n "$id" ]; then
+  if [ -n "$teleport" ]; then
+    set -- "$@" --teleport "$teleport"
+  elif [ -n "$id" ]; then
     set -- "$@" --resume "$id"
   else
     rm -f "$DONE"
@@ -171,15 +225,217 @@ run_phase() {
   fi
   save "$name" "$id"
   name_tab "$name"
-  if [ "$name" != development ] && [ -n "${PANE_PANEL_ID:-}" ]; then
+  if [ -n "$teleport" ]; then
+    touch "$STATE.teleport"
+    (until sleep "$POLL"; save_teleported "$name"; do :; done) </dev/null >/dev/null 2>&1 &
+    saver=$!
+    disown "$saver"
+  fi
+  if [ -n "${PANE_PANEL_ID:-}" ]; then
     # On the screen, a suggested prompt looks like one that the user typed.
     local -x CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
-    watch_phase "$name" </dev/null >/dev/null 2>&1 &
-    watcher=$!
-    disown "$watcher"
+    if [ "$name" != development ]; then
+      watch_phase "$name" </dev/null >/dev/null 2>&1 &
+      watcher=$!
+    elif [ -n "$CONFLICT_PROMPT" ] && command -v gh >/dev/null; then
+      watch_pr </dev/null >/dev/null 2>&1 &
+      watcher=$!
+    fi
+    [ -z "$watcher" ] || disown "$watcher"
   fi
   claude "$@"
   [ -z "$watcher" ] || { pkill -P "$watcher"; kill "$watcher"; } 2>/dev/null
+  [ -z "$saver" ] || { pkill -P "$saver"; kill "$saver"; save_teleported "$name"; } 2>/dev/null
+}
+
+# ── Development in the cloud ─────────────────────────────────────────────────────────────────────────────────────────
+# The project brings what a cloud machine needs (README.md, "Development in the cloud"). Here is the part of this
+# computer: it sends the branch with plans/, shows the messages of the session as cards in Pane, sends it the answers, and
+# brings the session here once its pull request is open.
+# `cloud` in the state file: no | yes (development will run there) | started | session_... (ready to be brought here)
+
+check_cloud() {
+  local file
+  for file in scripts/cloud-checkpoint.sh scripts/cloud-message.sh; do
+    [ -x "$file" ] || die "--cloud needs $file in this project: see \"Development in the cloud\" in README.md"
+  done
+  command -v gh >/dev/null || die "--cloud needs gh, to find the pull request"
+  [ -n "$(branch)" ] || die "--cloud needs a branch: this worktree has none checked out"
+  [ "$(branch)" != "$(base_branch)" ] || die "--cloud needs a branch of its own: $(branch) is the base branch"
+}
+
+start_cloud() {
+  local name start prompt old result=0
+  name="$(branch)"
+  for old in $(git ls-remote origin 'refs/heads/cloud-messages/*' | sed 's#.*refs/heads/cloud-messages/##'); do
+    case "$(pr "$old")" in MERGED*|CLOSED*) [ "$old" = "$name" ] || delete_cloud_branches "$old" ;; esac
+  done
+  git push --quiet -u origin "$name" || die "could not push $name"
+  scripts/cloud-checkpoint.sh save || die "could not send plans/ to the cloud"
+  rm -f "$STATE.seen" "$STATE.stale"
+  if git fetch --quiet origin "cloud-messages/$name" 2>/dev/null; then
+    git rev-parse FETCH_HEAD > "$STATE.seen"  # those of an earlier session
+  fi
+  # A cloud session starts on the pushed branch of the directory it is created in. That is the checkpoint, in a worktree
+  # for this moment only: the project's SessionStart hook restores the branch and plans/ from it.
+  start="$root.cloud-start"
+  git worktree add --quiet --force -B "cloud-checkpoint/$name" "$start" refs/worktree/cloud-checkpoint ||
+    die "could not prepare the start of the cloud session"
+  git branch --quiet --set-upstream-to "origin/cloud-checkpoint/$name" "cloud-checkpoint/$name"
+  # It pushes only to the branch it was given, and opens a pull request only when the user asks: so ask for both.
+  prompt="/hone:development Work on the branch $name, which is checked out, and push to it, not to a branch of the session.
+I ask you now to open the pull request to $(base_branch) when the run is finished and nothing blocks it. Do not watch the pull request after that: I go on with it on my computer."
+  (cd "$start" && claude --cloud "$prompt" --model "$DEV_MODEL" --effort "$DEV_EFFORT" --permission-mode auto \
+    --name "development · $(basename "$root")") || result=$?
+  git worktree remove --force "$start"
+  git branch --quiet -D "cloud-checkpoint/$name"
+  [ "$result" = 0 ] || die "the cloud session was not created. Run hone-flow to try again"
+  cloud=started
+  save development ""
+}
+
+# card <arguments of runpane notify>: shows a card, waits and prints the answer. Without Pane it asks in this terminal.
+card() {
+  local out answer
+  out="$("$RUNPANE" notify --json "$@" 2>"$STATE.errors")"
+  while [ "$(jq -r '.waiting // false' <<< "$out" 2>/dev/null)" = true ]; do
+    out="$("$RUNPANE" notify --json --resume "$(jq -r .id <<< "$out")" 2>"$STATE.errors")"
+  done
+  answer="$(jq -r 'if has("unavailable") then empty else
+    .reply // ([.answer, .note] | map(select(. != null and . != "")) | join(". ")) end' <<< "$out" 2>/dev/null)"
+  if [ -z "$answer" ]; then
+    printf '\nPane did not take the card. ' >&2
+    while [ $# -gt 0 ]; do
+      case "$1" in --title|--context) printf '%s\n' "$2" >&2 ;; --choices) jq -r '.[] | "  - \(.label)"' <<< "$2" >&2 ;; esac
+      shift
+    done
+    read -r -p "Your answer: " answer
+  fi
+  echo "$answer"
+}
+
+# inform <title> <context> <headline> <button> <url>
+inform() {
+  "$RUNPANE" notify --ui info --title "$1" --context "$2" --headline "$3" --subhead "$(branch)" --json \
+    --action "$(jq -n --arg l "$4" --arg u "$5" '{label: $l, url: $u}')" >/dev/null 2>&1
+  say "$1: $5"
+}
+
+# answer_cloud <session> <text>. What the session sent before the answer is history then, but for its questions.
+answer_cloud() {
+  local out before=""
+  [ -n "$2" ] || die "the answer is empty, so nothing was sent. Run hone-flow to see the question again"
+  git fetch --quiet origin "cloud-messages/$(branch)" 2>/dev/null && before="$(git rev-parse FETCH_HEAD)"
+  out="$(claude -p "$2" --cloud "$1" --output-format json </dev/null)" && jq -e .ok <<< "$out" >/dev/null 2>&1 ||
+    die "the cloud session did not get your answer: $out. Give it at https://claude.ai/code/$1"
+  echo "$before" > "$STATE.stale"
+  say "sent: $2"
+}
+
+readonly GO_ON="Continue" LEAVE="Stop watching"
+readonly READY=10 LEFT=11  # what show_message returns besides 0
+
+# show_message <commit>
+show_message() {
+  local message kind session url text links name title answer
+  name="$(branch)"
+  message="$(git log -1 --format=%b "$1")"
+  kind="$(jq -r .kind <<< "$message")"
+  session="$(jq -r .session <<< "$message")"
+  url="https://claude.ai/code/$session"
+  text="$(jq -r '.text // .context // ""' <<< "$message")"
+  printf '%s\n' "$text" > "$STATE.message.md"
+  links="$(jq -n --arg f "$STATE.message.md" --arg s "$url" \
+    '[{label: "Whole message", path: $f}, {label: "Cloud session", url: $s}]')"
+  case "$kind" in
+    question)
+      title="$(jq -r .title <<< "$message")"
+      say "question: $title"
+      answer="$(card --ui options --title "$title" --context "$name: ${text:0:600}" --links "$links" \
+        --headline "Answer the cloud session" --subhead "${title:0:80}" --choices "$(jq -c .choices <<< "$message")")"
+      answer_cloud "$session" "My answer to \"$title\": $answer" ;;
+    permission)
+      inform "$name: the cloud session waits for a permission" "$text. Only the browser or the phone can give it." \
+        "Allow a step in the cloud" "Open the session" "$url" ;;
+    stopped|failed)
+      local state mergeable pr_url
+      read -r state mergeable pr_url <<< "$(pr "$name")"
+      if [ "$kind" = stopped ] && [ "$state" = OPEN ]; then
+        inform "$name is ready: the pull request is open" "${text:0:600}" "Review a pull request" "Open PR" "$pr_url"
+        cloud="$session"
+        return "$READY"
+      fi
+      title="$name: the cloud session stopped without a pull request"
+      [ "$kind" = stopped ] || title="$name: an error stopped the cloud session"
+      say "$title"
+      answer="$(card --ui options --title "$title" --context "${text:0:600}" --links "$links" \
+        --headline "Help the stopped cloud session" --subhead "${name:0:80}" --choices "$(jq -cn --arg g "$GO_ON" --arg l "$LEAVE" \
+        '[{label: $g, detail: "Tells the session to go on. Or type your answer to it.", recommended: true},
+          {label: $l, short: "Stop", detail: "Leaves the session as it is."}]')")"
+      [ "$answer" != "$LEAVE" ] || return "$LEFT"
+      answer_cloud "$session" "$answer" ;;
+  esac
+}
+
+# Returns 0 once the pull request is open, 1 when the user stops watching.
+watch_cloud() {
+  local name latest commit result
+  name="$(branch)"
+  say "development runs in the cloud. Its questions come as cards. Ctrl+C stops only the watching: hone-flow goes on with it"
+  while true; do
+    if git fetch --quiet origin "cloud-messages/$name" 2>/dev/null; then
+      latest="$(git rev-parse FETCH_HEAD)"
+      for commit in $(git rev-list --reverse "$latest" $([ ! -s "$STATE.seen" ] || echo "^$(cat "$STATE.seen")")); do
+        if [ -s "$STATE.stale" ] && [ "$(git log -1 --format=%s "$commit")" != question ] &&
+          git merge-base --is-ancestor "$commit" "$(cat "$STATE.stale")"; then  # see answer_cloud
+          echo "$commit" > "$STATE.seen"
+          continue
+        fi
+        show_message "$commit"
+        result=$?
+        echo "$commit" > "$STATE.seen"
+        [ "$result" != "$READY" ] || return 0
+        [ "$result" != "$LEFT" ] || return 1
+      done
+    fi
+    sleep "$CLOUD_POLL"
+  done
+}
+
+# save_teleported <phase>: once the session brought here is on the disk, the state names it, and hone-flow resumes it.
+save_teleported() {
+  local file dir
+  dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$root" | tr -c 'a-zA-Z0-9' '-')"
+  file="$(find "$dir" -maxdepth 1 -name '*.jsonl' -newer "$STATE.teleport" 2>/dev/null | head -1)"
+  [ -n "$file" ] || return 1
+  cloud=no
+  save "$1" "$(basename "$file" .jsonl)"
+}
+
+bring_home() {
+  local name
+  name="$(branch)"
+  git pull --quiet --ff-only origin "$name" ||
+    die "could not update $name from origin. Put the changes of this worktree aside (git stash), then run hone-flow"
+  # hone's records of the run, for changes after the pull request.
+  if git fetch --quiet origin "cloud-checkpoint/$name" 2>/dev/null; then
+    git restore --source=FETCH_HEAD --worktree -- plans 2>/dev/null
+  fi
+  save development ""
+  say "bringing the cloud session here"
+  run_phase development "" "" "$cloud"
+  [ "$(saved cloud)" = no ] ||
+    die "the cloud session could not be brought here. The pull request is not affected. Run hone-flow to try again"
+}
+
+run_in_cloud() {
+  name_tab "development (cloud)"
+  [ "$cloud" != yes ] || start_cloud
+  if [ "$cloud" = started ]; then
+    watch_cloud || { say "stopped watching. Run hone-flow to go on"; return 0; }
+    save development ""
+  fi
+  bring_home
 }
 
 [ -f "$RULES" ] || die "$RULES is missing"
@@ -211,6 +467,14 @@ fi
 if [ "$flags_given" = 0 ] && { [ -n "$resume" ] || [ -z "$named" ] || [ "$named" = development ]; }; then
   eval "claude_flags=($(saved flags | jq -r '@sh' 2>/dev/null))"  # @sh quotes every flag for the shell
 fi
+# The same holds for --cloud.
+cloud=no
+if [ -n "$resume" ] || [ -z "$named" ] || { [ "$named" = development ] && [ "$fresh" = 0 ]; }; then
+  cloud="$(saved cloud)"
+  cloud="${cloud:-no}"
+fi
+[ "$cloud_given" = 0 ] || [ "$cloud" != no ] || cloud=yes
+[ "$cloud" = no ] || check_cloud
 flags_json="[]"
 for flag in ${claude_flags[@]+"${claude_flags[@]}"}; do
   flags_json="$(jq -cn --argjson all "$flags_json" --arg flag "$flag" '$all + [$flag]')"
@@ -219,6 +483,11 @@ done
 [ -z "$resume" ] || [ -z "$task" ] || die "an unfinished $phase session is here. Continue it with 'hone-flow', or start over with 'hone-flow --new $phase <task>'"
 
 while true; do
+  if [ "$phase" = development ] && [ "$cloud" != no ]; then
+    save development ""
+    run_in_cloud
+    exit
+  fi
   # A phase that was marked done before the script stopped is not opened again.
   if [ -z "$resume" ] || [ "$phase" = development ] || ! marked "$phase" || ! check "$phase" >/dev/null; then
     say "$phase${resume:+ (resumed)}${claude_flags[0]+, with ${claude_flags[*]}}"
