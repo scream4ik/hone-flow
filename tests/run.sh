@@ -211,6 +211,12 @@ t_has_conflicts_resolved_and_tidies_up_after_the_merge() {
   [ "$(grep -c -- '--text /fix-it' "$CASE/runpane.log")" = 1 ] && said "the conflicts are resolved" runpane.log &&
     origin_lacks cloud-checkpoint/feat/x && origin_lacks cloud-messages/feat/x
 }
+t_tells_when_the_agent_does_not_resolve_the_conflicts() {
+  cloud_repo "$1"; echo "OPEN CONFLICTING https://pr/1" > "$CASE/pr"
+  flow "$1" PANE_PANEL_ID=p1 DEV_WAIT=9 -- development
+  [ "$(grep -c "conflicts of https://pr/1 are not resolved" "$CASE/runpane.log")" = 1 ] &&
+    [ "$(grep -c -- '--text The pull request' "$CASE/runpane.log")" = 1 ]
+}
 t_leaves_conflicts_alone_when_told_to() {
   cloud_repo "$1"; echo "OPEN CONFLICTING https://pr/1" > "$CASE/pr"
   flow "$1" PANE_PANEL_ID=p1 DEV_WAIT=4 HONE_FLOW_CONFLICT_PROMPT= -- development; silent "panels input" runpane.log

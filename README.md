@@ -92,7 +92,8 @@ While the development session is open in Pane, the script looks at the pull requ
 
 - **It has conflicts with its base branch**, say because you merged another one: the script types a request to resolve
   them into the session, once the agent is idle and the input box is empty. You get a notification when GitHub sees no
-  conflicts any more. `HONE_FLOW_CONFLICT_PROMPT` is the text it types, such as a skill of your project; set it to an
+  conflicts any more, and also when the agent has been idle for about three minutes and they are still there: it may
+  wait for your decision. `HONE_FLOW_CONFLICT_PROMPT` is the text it types, such as a skill of your project; set it to an
   empty text to turn this off.
 - **It is merged or closed:** the script deletes the branches that a cloud session left on origin.
 

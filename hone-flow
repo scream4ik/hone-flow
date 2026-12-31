@@ -191,14 +191,22 @@ delete_cloud_branches() {
 
 # Runs beside the development session: has its agent resolve the conflicts of the pull request, and tidies up after it.
 watch_pr() {
-  local name state mergeable url asked=0
+  local name state mergeable url asked=0 idle=0
   name="$(branch)"
   [ -n "$name" ] || return
   while sleep "$PR_POLL"; do
     read -r state mergeable url <<< "$(pr "$name")"
     case "$state $mergeable" in
       "OPEN CONFLICTING")
-        [ "$asked" = 0 ] && type_in "$CONFLICT_PROMPT" && asked=1 ;;
+        if [ "$asked" = 0 ]; then
+          type_in "$CONFLICT_PROMPT" && asked=1 idle=0
+        elif at_empty_prompt; then
+          # Its sub-agent may still work on them, so the first look does not count.
+          idle=$((idle + 1))
+          [ "$idle" != 3 ] || tell "the conflicts of $url are not resolved. The agent may wait for your decision"
+        else
+          idle=0
+        fi ;;
       "OPEN MERGEABLE")
         [ "$asked" = 0 ] || { asked=0; tell "the conflicts are resolved, $url can be merged"; } ;;
       MERGED*|CLOSED*) delete_cloud_branches "$name"; return ;;
