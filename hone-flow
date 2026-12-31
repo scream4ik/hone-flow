@@ -116,6 +116,9 @@ name_tab() {
 # Whether this tab's agent waits for input with nothing typed: only then may /exit be typed.
 # Pane 2.4.297 does not see the input box of a claude that a script started when a status line is under the box. Then the
 # screen itself tells: the last ❯ has nothing after it and stands between two rules.
+# TODO: remove this when Pane has fixed https://github.com/greenfield-inc/Pane/issues/2546
+# With it go empty_box, CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION below, its sentence in README.md, BOX in tests/stubs/runpane
+# and the two tests that set BOX.
 at_empty_prompt() {
   "$RUNPANE" panels screen --panel "$PANE_PANEL_ID" --limit 20 --json 2>/dev/null | jq -e '
     def empty_box:
