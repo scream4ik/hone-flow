@@ -114,9 +114,17 @@ name_tab() {
 }
 
 # Whether this tab's agent waits for input with nothing typed: only then may /exit be typed.
+# Pane 2.4.297 does not see the input box of a claude that a script started when a status line is under the box. Then the
+# screen itself tells: the last ❯ has nothing after it and stands between two rules.
 at_empty_prompt() {
-  "$RUNPANE" panels screen --panel "$PANE_PANEL_ID" --limit 5 --json 2>/dev/null |
-    jq -e '.state.activityStatus == "idle" and .composer.isPresent and (.composer.hasUndeliveredText | not)' >/dev/null
+  "$RUNPANE" panels screen --panel "$PANE_PANEL_ID" --limit 20 --json 2>/dev/null | jq -e '
+    def empty_box:
+      ((.text // "") | split("\n") | map(gsub("[\\s\u00a0]"; ""))) as $lines
+      | ([range($lines | length) | select($lines[.] | startswith("❯"))] | last) as $at
+      | $at != null and $at > 0 and $lines[$at] == "❯"
+        and ($lines[$at - 1] | startswith("───")) and (($lines[$at + 1] // "") | startswith("───"));
+    .state.activityStatus == "idle"
+      and (if .composer.isPresent then (.composer.hasUndeliveredText | not) else empty_box end)' >/dev/null
 }
 
 # Runs beside the session: once the phase is marked done and checked, types /exit into this tab.
@@ -161,6 +169,8 @@ run_phase() {
   save "$name" "$id"
   name_tab "$name"
   if [ "$name" != development ] && [ -n "${PANE_PANEL_ID:-}" ]; then
+    # On the screen, a suggested prompt looks like one that the user typed.
+    local -x CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
     watch_phase "$name" </dev/null >/dev/null 2>&1 &
     watcher=$!
     disown "$watcher"

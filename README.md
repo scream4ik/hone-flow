@@ -77,8 +77,9 @@ itself:
 That you approved the plan is the agent's reading of your words: the script cannot check it.
 
 In Pane, the script then waits until the agent is idle and types `/exit`, so that hone's `SessionEnd` hook records the
-session. It types nothing while the input box holds text. When a check fails, or the session is still open after about
-a minute, it leaves the session alone and sends you a Pane notification.
+session. It types nothing while the input box holds text. Prompt suggestions are off in these sessions, because on the
+screen they look like typed text. When a check fails, or the session is still open after about a minute, the script
+leaves the session alone and sends you a Pane notification.
 
 ## Which phase is running
 

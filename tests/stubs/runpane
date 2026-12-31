@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Stands in for Pane's command: an idle tab, with text in its input box when TYPED is true.
+# With BOX set, Pane does not see the input box, and the screen shows it with the text of BOX in it.
 echo "$*" >> "$CASE/runpane.log"
 case "$*" in
   *"panels screen"*)
+    if [ -n "${BOX+x}" ]; then
+      jq -cn --arg box "$BOX" '{state: {activityStatus: "idle"}, composer: {isPresent: false, hasUndeliveredText: false},
+        text: "❯ an earlier message\n\n⏺ done\n\n───────── architect · repo ─\n❯\u00a0\($box)\n─────────\n  Opus | ctx: 9%\n  ⏵⏵ auto mode on"}'
+      exit
+    fi
     echo "{\"state\":{\"activityStatus\":\"idle\"},\"composer\":{\"isPresent\":true,\"hasUndeliveredText\":${TYPED:-false}}}" ;;
   *"--keys enter"*) touch "$CASE/exit-typed" ;;
 esac

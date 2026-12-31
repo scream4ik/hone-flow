@@ -52,6 +52,13 @@ t_types_exit_in_pane() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=40 -- && ran "requirements architect development" &&
     silent "nobody typed" claude.log && [ "$(grep -c -- '--text /exit' "$CASE/runpane.log")" = 2 ]
 }
+t_types_exit_when_pane_does_not_see_the_input_box() {
+  flow "$1" PANE_PANEL_ID=p1 WAIT=40 BOX= -- && ran "requirements architect development" &&
+    silent "nobody typed" claude.log && [ "$(grep -c -- '--text /exit' "$CASE/runpane.log")" = 2 ]
+}
+t_leaves_typed_text_alone_that_only_the_screen_shows() {
+  flow "$1" PANE_PANEL_ID=p1 WAIT=12 BOX="wait, one more" -- architect task && silent "panels input" runpane.log
+}
 t_names_the_tab_and_the_session_after_the_phase() {
   flow "$1" PANE_PANEL_ID=p1 WAIT=40 -- && sleep 1 &&
     said '"args":["p1",{"title":"flow: requirements"}]' nc.log && said '{"title":"flow: architect"}' nc.log &&
