@@ -191,14 +191,22 @@ delete_cloud_branches() {
 
 # Runs beside the development session: has its agent resolve the conflicts of the pull request, and tidies up after it.
 watch_pr() {
-  local name state mergeable url asked=0
+  local name state mergeable url asked=0 idle=0
   name="$(branch)"
   [ -n "$name" ] || return
   while sleep "$PR_POLL"; do
     read -r state mergeable url <<< "$(pr "$name")"
     case "$state $mergeable" in
       "OPEN CONFLICTING")
-        [ "$asked" = 0 ] && type_in "$CONFLICT_PROMPT" && asked=1 ;;
+        if [ "$asked" = 0 ]; then
+          type_in "$CONFLICT_PROMPT" && asked=1 idle=0
+        elif at_empty_prompt; then
+          # Its sub-agent may still work on them, so the first look does not count.
+          idle=$((idle + 1))
+          [ "$idle" != 3 ] || tell "the conflicts of $url are not resolved. The agent may wait for your decision"
+        else
+          idle=0
+        fi ;;
       "OPEN MERGEABLE")
         [ "$asked" = 0 ] || { asked=0; tell "the conflicts are resolved, $url can be merged"; } ;;
       MERGED*|CLOSED*) delete_cloud_branches "$name"; return ;;
@@ -244,8 +252,10 @@ run_phase() {
     [ -z "$watcher" ] || disown "$watcher"
   fi
   claude "$@"
+  local result=$?
   [ -z "$watcher" ] || { pkill -P "$watcher"; kill "$watcher"; } 2>/dev/null
-  [ -z "$saver" ] || { pkill -P "$saver"; kill "$saver"; save_teleported "$name"; } 2>/dev/null
+  [ -z "$saver" ] || { pkill -P "$saver"; kill "$saver"; save_teleported "$name" && result=0; } 2>/dev/null
+  return "$result"
 }
 
 # ── Development in the cloud ─────────────────────────────────────────────────────────────────────────────────────────
@@ -272,7 +282,7 @@ start_cloud() {
   done
   git push --quiet -u origin "$name" || die "could not push $name"
   scripts/cloud-checkpoint.sh save || die "could not send plans/ to the cloud"
-  rm -f "$STATE.seen" "$STATE.stale"
+  rm -f "$STATE.seen" "$STATE.answer"
   if git fetch --quiet origin "cloud-messages/$name" 2>/dev/null; then
     git rev-parse FETCH_HEAD > "$STATE.seen"  # those of an earlier session
   fi
@@ -321,15 +331,31 @@ inform() {
   say "$1: $5"
 }
 
-# answer_cloud <session> <text>. What the session sent before the answer is history then, but for its questions.
+# answer_cloud <session> <text>. The mark at its end comes back in `heard` of the messages of the session: see outdated.
 answer_cloud() {
-  local out before=""
+  local out mark
   [ -n "$2" ] || die "the answer is empty, so nothing was sent. Run hone-flow to see the question again"
-  git fetch --quiet origin "cloud-messages/$(branch)" 2>/dev/null && before="$(git rev-parse FETCH_HEAD)"
-  out="$(claude -p "$2" --cloud "$1" --output-format json </dev/null)" && jq -e .ok <<< "$out" >/dev/null 2>&1 ||
+  mark="$(uuidgen | tr '[:upper:]' '[:lower:]' | cut -c1-6)"
+  out="$(claude -p "$2 [answer $mark]" --cloud "$1" --output-format json </dev/null)" && jq -e .ok <<< "$out" >/dev/null 2>&1 ||
     die "the cloud session did not get your answer: $out. Give it at https://claude.ai/code/$1"
-  echo "$before" > "$STATE.stale"
+  echo "$mark $(date +%s)" > "$STATE.answer"
   say "sent: $2"
+}
+
+# outdated <commit>: whether the session sent this before it had read the user's last answer, such as the end of the turn
+# that asked. Only for two minutes after the answer: a message must not get lost when the mark does not come back.
+outdated() {
+  local mark="" at=0
+  [ ! -s "$STATE.answer" ] || read -r mark at < "$STATE.answer"
+  [ -n "$mark" ] && [ "$(git log -1 --format=%ct "$1")" -lt $((at + 120)) ] &&
+    git log -1 --format=%b "$1" | jq -e --arg m "$mark" '.kind != "question" and .heard != null and
+      (.heard | index($m) == null)' >/dev/null
+}
+
+# brief: the start of a message for a card, without Markdown. The card links the whole text.
+brief() {
+  tr '\n' ' ' | sed -E 's/\*\*|`//g; s/ +- +/ /g; s/ +/ /g; s/ $//' |
+    jq -Rr 'if length > 240 then .[:239] | sub(" [^ ]*$"; "") + "…" else . end'
 }
 
 readonly GO_ON="Continue" LEAVE="Stop watching"
@@ -344,14 +370,15 @@ show_message() {
   session="$(jq -r .session <<< "$message")"
   url="https://claude.ai/code/$session"
   text="$(jq -r '.text // .context // ""' <<< "$message")"
-  printf '%s\n' "$text" > "$STATE.message.md"
+  jq -r '[.title, .context, .details, .text] | map(select(. != null)) | join("\n\n")' <<< "$message" > "$STATE.message.md"
+  text="$(brief <<< "$text")"
   links="$(jq -n --arg f "$STATE.message.md" --arg s "$url" \
     '[{label: "Whole message", path: $f}, {label: "Cloud session", url: $s}]')"
   case "$kind" in
     question)
       title="$(jq -r .title <<< "$message")"
       say "question: $title"
-      answer="$(card --ui options --title "$title" --context "$name: ${text:0:600}" --links "$links" \
+      answer="$(card --ui options --title "$title" --context "$text" --links "$links" \
         --headline "Answer the cloud session" --subhead "${title:0:80}" --choices "$(jq -c .choices <<< "$message")")"
       answer_cloud "$session" "My answer to \"$title\": $answer" ;;
     permission)
@@ -361,14 +388,14 @@ show_message() {
       local state mergeable pr_url
       read -r state mergeable pr_url <<< "$(pr "$name")"
       if [ "$kind" = stopped ] && [ "$state" = OPEN ]; then
-        inform "$name is ready: the pull request is open" "${text:0:600}" "Review a pull request" "Open PR" "$pr_url"
+        inform "$name is ready: the pull request is open" "$text" "Review a pull request" "Open PR" "$pr_url"
         cloud="$session"
         return "$READY"
       fi
       title="$name: the cloud session stopped without a pull request"
       [ "$kind" = stopped ] || title="$name: an error stopped the cloud session"
       say "$title"
-      answer="$(card --ui options --title "$title" --context "${text:0:600}" --links "$links" \
+      answer="$(card --ui options --title "$title" --context "$text" --links "$links" \
         --headline "Help the stopped cloud session" --subhead "${name:0:80}" --choices "$(jq -cn --arg g "$GO_ON" --arg l "$LEAVE" \
         '[{label: $g, detail: "Tells the session to go on. Or type your answer to it.", recommended: true},
           {label: $l, short: "Stop", detail: "Leaves the session as it is."}]')")"
@@ -386,8 +413,7 @@ watch_cloud() {
     if git fetch --quiet origin "cloud-messages/$name" 2>/dev/null; then
       latest="$(git rev-parse FETCH_HEAD)"
       for commit in $(git rev-list --reverse "$latest" $([ ! -s "$STATE.seen" ] || echo "^$(cat "$STATE.seen")")); do
-        if [ -s "$STATE.stale" ] && [ "$(git log -1 --format=%s "$commit")" != question ] &&
-          git merge-base --is-ancestor "$commit" "$(cat "$STATE.stale")"; then  # see answer_cloud
+        if outdated "$commit"; then
           echo "$commit" > "$STATE.seen"
           continue
         fi
@@ -423,8 +449,8 @@ bring_home() {
   fi
   save development ""
   say "bringing the cloud session here"
-  run_phase development "" "" "$cloud"
-  [ "$(saved cloud)" = no ] ||
+  # Claude Code writes the session to the disk with the first message here. Without one, the next run brings it again.
+  run_phase development "" "" "$cloud" ||
     die "the cloud session could not be brought here. The pull request is not affected. Run hone-flow to try again"
 }
 
@@ -442,6 +468,9 @@ run_in_cloud() {
 for tool in claude jq uuidgen; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
+
+[ -n "$(hone_bin)" ] ||
+  die "the hone plugin is not installed for $main_root. Install it there: claude plugin install hone@hone --scope project"
 
 # Where to start, and whether an unfinished session of that phase can go on.
 last="$(saved phase)"

@@ -92,7 +92,8 @@ While the development session is open in Pane, the script looks at the pull requ
 
 - **It has conflicts with its base branch**, say because you merged another one: the script types a request to resolve
   them into the session, once the agent is idle and the input box is empty. You get a notification when GitHub sees no
-  conflicts any more. `HONE_FLOW_CONFLICT_PROMPT` is the text it types, such as a skill of your project; set it to an
+  conflicts any more, and also when the agent has been idle for about three minutes and they are still there: it may
+  wait for your decision. `HONE_FLOW_CONFLICT_PROMPT` is the text it types, such as a skill of your project; set it to an
   empty text to turn this off.
 - **It is merged or closed:** the script deletes the branches that a cloud session left on origin.
 
@@ -130,9 +131,13 @@ A cloud machine is new for each session and has only the repository. So the proj
 | `.claude/hone/development.md` | tells the orchestrator to ask with that script in a cloud session |
 
 ```json
-{"kind": "question", "session": "session_...", "title": "...", "context": "...", "choices": [{"label": "...", "detail": "..."}]}
-{"kind": "stopped", "session": "session_...", "text": "the last message of the turn"}
+{"kind": "question", "session": "session_...", "title": "...", "context": "...", "details": "...", "choices": [{"label": "...", "detail": "..."}]}
+{"kind": "stopped", "session": "session_...", "text": "the last message of the turn", "heard": ["1a2b3c"]}
 ```
+
+`context` fits on the card with up to 240 characters; the optional `details` stand in the linked text. Each answer ends with
+a mark such as `[answer 1a2b3c]`. `heard` lists the marks that the session has read: without it, a turn that ended just
+before the answer would look like the answer's result, and you would get a second card.
 
 `failed` and `permission` look like `stopped`. A turn that ends while sub-agents still work sends no message.
 
