@@ -3,7 +3,33 @@
 #   QUIT_AT=n   the n-th session ends before it has written anything
 #   WAIT=n      a planning session then waits up to n half-seconds for /exit
 #   STATUS      the completeness status of the requirements
+#   DEV_WAIT=n  a development session stays open for n seconds
+#   TELEPORT_RC the exit code of --teleport
+# A cloud session sends the messages of $CASE/cloud-<n> after the n-th text it was given.
+say() {
+  local file="$CASE/cloud-$1" kind json last ref=refs/heads/cloud-messages/feat/x
+  [ -f "$file" ] || return 0
+  while IFS=$'\t' read -r kind json; do
+    last="$(git ls-remote origin "$ref" | cut -f1)"
+    json="$(jq -c --arg k "$kind" '. + {kind: $k, session: "session_1"}' <<< "$json")"
+    git push -q origin "$(git commit-tree "$(git mktree </dev/null)" ${last:+-p "$last"} -m "$kind" -m "$json"):$ref"
+  done < "$file"
+}
+[ "$1" != say-now ] || { say now; exit; }
 echo "$*" >> "$CASE/claude.log"
+texts="$(grep -c -- '--cloud' "$CASE/claude.log")"
+case "$1" in
+  --cloud)
+    echo "cloud session started on $(git branch --show-current) with a $(cat plans/implementation-plan.md)" >> "$CASE/claude.log"
+    say "$texts"; exit ;;
+  -p) say "$texts"; echo '{"ok":true}'; exit ;;
+esac
+case "$*" in
+  *--teleport*)
+    [ "${TELEPORT_RC:-0}" = 0 ] || exit "$TELEPORT_RC"
+    dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | tr -d '\n' | tr -c 'a-zA-Z0-9' '-')"
+    mkdir -p "$dir"; sleep 1; touch "$dir/home-1.jsonl"; exit ;;
+esac
 id=""; prev=""
 for a in "$@"; do [ "$prev" = --session-id ] && id="$a"; prev="$a"; done
 if [ -n "$id" ]; then
@@ -20,7 +46,7 @@ case "$phase" in
   architect)
     echo plan > plans/implementation-plan.md
     echo architect > plans/flow-phase-done ;;
-  development) echo progress > plans/progress.md; exit 0 ;;
+  development) echo progress > plans/progress.md; sleep "${DEV_WAIT:-0}"; exit 0 ;;
 esac
 i=0
 while [ "$i" -lt "${WAIT:-0}" ]; do

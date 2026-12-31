@@ -3,6 +3,7 @@
 # With BOX set, Pane does not see the input box, and the screen shows it with the text of BOX in it.
 echo "$*" >> "$CASE/runpane.log"
 case "$*" in
+  *"notify --json --ui options"*) echo "$REPLIES" ;;
   *"panels screen"*)
     if [ -n "${BOX+x}" ]; then
       jq -cn --arg box "$BOX" '{state: {activityStatus: "idle"}, composer: {isPresent: false, hasUndeliveredText: false},
